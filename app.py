@@ -7,12 +7,15 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MOCK = os.environ.get("PAYPAY_MOCK", "") == "1"
+PAYPAY_IMPORT_ERROR = ""
 try:
-    import paypaython  # noqa: F401
+    import PayPaython as paypaython  # noqa: F401
     HAS_PP = True
-except Exception:
+except Exception as e:
     HAS_PP = False
     MOCK = True
+    PAYPAY_IMPORT_ERROR = str(e)[:200]
+    print("paypaython import failed:", repr(e))
 
 import session_store
 import mock as mock_backend
@@ -85,7 +88,7 @@ def _load_session():
     if MOCK:
         return
     try:
-        import paypaython
+        import PayPaython as paypaython
         data = session_store.load(SESSION_PATH)
         if not data:
             return
@@ -151,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
         if not _require_adapter_auth(self):
             return
         if self.path == "/health":
-            _json(self, 200, {"ok": True, "mock": MOCK})
+            _json(self, 200, {"ok": True, "mock": MOCK, "has_paypaython": HAS_PP, "import_error": PAYPAY_IMPORT_ERROR})
             return
         if self.path == "/session/status":
             logged_in = os.path.exists(SESSION_PATH)
@@ -197,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # Real mode: PayPaython password grant.
             try:
-                import paypaython
+                import PayPaython as paypaython
                 pp = paypaython.PayPay(phone=phone, password=password)
             except Exception as e:
                 _json(self, 401, {"error": {"code": "paypay_login_failed", "message": "PayPay ログインに失敗しました。"}})

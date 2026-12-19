@@ -6,8 +6,6 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
-      - key: PAYPAY_MOCK
-        value: "1"
       - key: PAYPAY_SESSION_KEY
         sync: false
       - key: PAYPAY_ADAPTER_TOKEN

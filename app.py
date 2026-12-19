@@ -90,8 +90,7 @@ def _load_session():
         if not data:
             return
         PAYPAY = paypaython.PayPay(
-            device_uuid=data.get("device_uuid"),
-            client_uuid=data.get("client_uuid"),
+            client_uuid=data.get("client_uuid") or str(uuid.uuid4()).upper(),
             access_token=data.get("access_token"),
         )
         # restore refresh_token by assigning
@@ -193,25 +192,43 @@ class Handler(BaseHTTPRequestHandler):
             if MOCK:
                 token = str(uuid.uuid4())
                 with _PENDING_LOCK:
-                    _PENDING_LOGINS[token] = {"phone": phone, "password": password}
+                    _PENDING_LOGINS[token] = {"phone": phone, "password": password, "created_at": time.time()}
                 _json(self, 200, {"requires_otp": True, "login_token": token})
                 return
+            # Real mode: PayPaython password grant.
             try:
                 import paypaython
                 pp = paypaython.PayPay(phone=phone, password=password)
+            except Exception as e:
+                _json(self, 401, {"error": {"code": "paypay_login_failed", "message": "PayPay ログインに失敗しました。"}})
+                return
+            # If PayPay did not require OTP, access_token is already available.
+            if getattr(pp, "access_token", None):
                 session_store.save(SESSION_PATH, {
-                    "device_uuid": pp.device_uuid,
-                    "client_uuid": pp.client_uuid,
+                    "client_uuid": getattr(pp, "client_uuid", None),
                     "access_token": pp.access_token,
-                    "refresh_token": pp.refresh_token,
+                    "refresh_token": getattr(pp, "refresh_token", None),
                 })
+                global PAYPAY
                 PAYPAY = pp
-                _json(self, 200, {"ok": True})
-            except Exception:
-                token = str(uuid.uuid4())
-                with _PENDING_LOCK:
-                    _PENDING_LOGINS[token] = {"phone": phone, "password": password}
-                _json(self, 200, {"requires_otp": True, "login_token": token})
+                _json(self, 200, {"ok": True, "requires_otp": False})
+                return
+            # OTP required.
+            token = str(uuid.uuid4())
+            with _PENDING_LOCK:
+                _PENDING_LOGINS[token] = {
+                    "phone": phone,
+                    "password": password,
+                    "pp": pp,
+                    "otp_prefix": getattr(pp, "otp_prefix", ""),
+                    "otp_reference_id": getattr(pp, "otp_reference_id", ""),
+                    "created_at": time.time(),
+                }
+            _json(self, 200, {
+                "requires_otp": True,
+                "login_token": token,
+                "otp_prefix": getattr(pp, "otp_prefix", ""),
+            })
             return
 
         if self.path == "/session/otp":
@@ -237,8 +254,69 @@ class Handler(BaseHTTPRequestHandler):
                     _PENDING_LOGINS.pop(login_token, None)
                 _json(self, 200, {"ok": True})
                 return
-            # real mode: not implemented for OTP; attempt direct save is not possible without token
-            _json(self, 501, {"error": {"code": "not_implemented", "message": "otp login not implemented in real mode"}})
+            # Real mode.
+            with _PENDING_LOCK:
+                pending = _PENDING_LOGINS.get(login_token)
+            if not pending:
+                _json(self, 400, {"error": {"code": "invalid_login_token", "message": "login session expired"}})
+                return
+            if time.time() - pending.get("created_at", 0) > 600:
+                with _PENDING_LOCK:
+                    _PENDING_LOGINS.pop(login_token, None)
+                _json(self, 400, {"error": {"code": "login_expired", "message": "login session expired"}})
+                return
+            pp = pending.get("pp")
+            if pp is None:
+                _json(self, 400, {"error": {"code": "invalid_login_token", "message": "login session expired"}})
+                return
+            try:
+                pp.login(otp)
+            except Exception as e:
+                # Wrong/expired OTP or network error.
+                _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。"}})
+                return
+            if not getattr(pp, "access_token", None):
+                _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。"}})
+                return
+            session_store.save(SESSION_PATH, {
+                "client_uuid": getattr(pp, "client_uuid", None),
+                "access_token": pp.access_token,
+                "refresh_token": getattr(pp, "refresh_token", None),
+            })
+            with _PENDING_LOCK:
+                _PENDING_LOGINS.pop(login_token, None)
+            PAYPAY = pp
+            _json(self, 200, {"ok": True})
+            return
+
+        if self.path == "/session/resend":
+            body = _read(self)
+            login_token = body.get("login_token")
+            with _PENDING_LOCK:
+                pending = _PENDING_LOGINS.get(login_token)
+            if not pending:
+                _json(self, 400, {"error": {"code": "invalid_login_token", "message": "login session expired"}})
+                return
+            if time.time() - pending.get("created_at", 0) > 600:
+                with _PENDING_LOCK:
+                    _PENDING_LOGINS.pop(login_token, None)
+                _json(self, 400, {"error": {"code": "login_expired", "message": "login session expired"}})
+                return
+            if MOCK:
+                _json(self, 200, {"ok": True, "otp_prefix": "1234"})
+                return
+            pp = pending.get("pp")
+            if pp is None:
+                _json(self, 400, {"error": {"code": "invalid_login_token", "message": "login session expired"}})
+                return
+            try:
+                pp.resend_otp(pending.get("otp_reference_id"))
+                pending["otp_prefix"] = getattr(pp, "otp_prefix", pending.get("otp_prefix", ""))
+                pending["otp_reference_id"] = getattr(pp, "otp_reference_id", pending.get("otp_reference_id", ""))
+            except Exception:
+                _json(self, 400, {"error": {"code": "resend_failed", "message": "OTP再送に失敗しました。"}})
+                return
+            _json(self, 200, {"ok": True, "otp_prefix": pending.get("otp_prefix", "")})
             return
 
         if self.path == "/session/logout":

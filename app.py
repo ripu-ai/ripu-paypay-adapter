@@ -198,16 +198,31 @@ class Handler(BaseHTTPRequestHandler):
                     _PENDING_LOGINS[token] = {"phone": phone, "password": password, "created_at": time.time()}
                 _json(self, 200, {"requires_otp": True, "login_token": token})
                 return
-            # Real mode: PayPaython password grant.
+            # Real mode: reuse stored device_uuid to make login fully automatic when possible.
             try:
                 import PayPaython as paypaython
-                pp = paypaython.PayPay(phone=phone, password=password)
+                existing = session_store.load(SESSION_PATH) or {}
+                stored_device_uuid = existing.get("device_uuid")
+                pp = None
+                last_err = None
+                for du in ((stored_device_uuid,) if stored_device_uuid else ()) + (None,):
+                    try:
+                        pp = paypaython.PayPay(phone=phone, password=password, device_uuid=du)
+                        break
+                    except Exception as e:
+                        last_err = e
+                        pp = None
+                        if du is None:
+                            raise
+                if pp is None:
+                    raise last_err if last_err else RuntimeError("login_failed")
             except Exception as e:
+                print("paypay login failed:", repr(e))
                 _json(self, 401, {"error": {"code": "paypay_login_failed", "message": "PayPay ログインに失敗しました。"}})
                 return
-            # If PayPay did not require OTP, access_token is already available.
             if getattr(pp, "access_token", None):
                 session_store.save(SESSION_PATH, {
+                    "device_uuid": getattr(pp, "device_uuid", None),
                     "client_uuid": getattr(pp, "client_uuid", None),
                     "access_token": pp.access_token,
                     "refresh_token": getattr(pp, "refresh_token", None),
@@ -216,22 +231,11 @@ class Handler(BaseHTTPRequestHandler):
                 PAYPAY = pp
                 _json(self, 200, {"ok": True, "requires_otp": False})
                 return
-            # OTP required.
+            # 2FA (OTL) branch: needs approval on the phone plus the code from the notification.
             token = str(uuid.uuid4())
             with _PENDING_LOCK:
-                _PENDING_LOGINS[token] = {
-                    "phone": phone,
-                    "password": password,
-                    "pp": pp,
-                    "otp_prefix": getattr(pp, "otp_prefix", ""),
-                    "otp_reference_id": getattr(pp, "otp_reference_id", ""),
-                    "created_at": time.time(),
-                }
-            _json(self, 200, {
-                "requires_otp": True,
-                "login_token": token,
-                "otp_prefix": getattr(pp, "otp_prefix", ""),
-            })
+                _PENDING_LOGINS[token] = {"phone": phone, "password": password, "pp": pp, "created_at": time.time(), "device_uuid": getattr(pp, "device_uuid", None)}
+            _json(self, 200, {"requires_otp": True, "login_token": token})
             return
 
         if self.path == "/session/otp":
@@ -282,6 +286,7 @@ class Handler(BaseHTTPRequestHandler):
                 _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。"}})
                 return
             session_store.save(SESSION_PATH, {
+                "device_uuid": getattr(pp, "device_uuid", None) or pending.get("device_uuid"),
                 "client_uuid": getattr(pp, "client_uuid", None),
                 "access_token": pp.access_token,
                 "refresh_token": getattr(pp, "refresh_token", None),

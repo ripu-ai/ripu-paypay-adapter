@@ -10,7 +10,7 @@ def main():
     phone = input("phone: ").strip()
     password = getpass.getpass("password: ")
     try:
-        import PayPaython as paypaython
+        import paypaython
     except Exception:
         print("paypaython not installed; cannot login")
         sys.exit(1)

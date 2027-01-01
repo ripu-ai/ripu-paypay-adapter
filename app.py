@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MOCK = os.environ.get("PAYPAY_MOCK", "") == "1"
 PAYPAY_IMPORT_ERROR = ""
 try:
-    import PayPaython as paypaython  # noqa: F401
+    import paypaython  # noqa: F401
     HAS_PP = True
 except Exception as e:
     HAS_PP = False
@@ -106,7 +106,7 @@ def _load_session():
     if MOCK:
         return
     try:
-        import PayPaython as paypaython
+        import paypaython
         data = session_store.load(SESSION_PATH)
         if not data:
             return
@@ -226,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # Real mode: reuse stored device_uuid to make login fully automatic when possible.
             try:
-                import PayPaython as paypaython
+                import paypaython
                 existing = session_store.load(SESSION_PATH) or {}
                 stored_device_uuid = existing.get("device_uuid")
                 pp = None

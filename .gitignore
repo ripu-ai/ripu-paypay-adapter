@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .env
+paypay_session.enc
+paypay_issuance.db
+paypay_issuance.db-*
+*.session

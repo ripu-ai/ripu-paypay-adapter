@@ -382,8 +382,9 @@ class Handler(BaseHTTPRequestHandler):
                     "refresh_token": PAYPAY.refresh_token,
                 })
                 _json(self, 200, {"ok": True})
-            except Exception:
-                _json(self, 401, {"error": {"code": "refresh_failed", "message": "refresh failed"}})
+            except Exception as e:
+                _set_last_error("refresh", e)
+                _json(self, 401, {"error": {"code": "refresh_failed", "message": "refresh failed", "detail": _LAST_ERROR}})
             return
 
         if self.path == "/links":

@@ -72,6 +72,24 @@ def _init_issuance_db():
 
 _init_issuance_db()
 PAYPAY = None  # PayPay instance (real mode)
+_LAST_ERROR = {}  # last failure detail for diagnostics (no secrets)
+
+
+def _log(msg):
+    print(msg, flush=True)
+
+
+def _set_last_error(where, e):
+    global _LAST_ERROR
+    msg = repr(e)
+    # keep it short and avoid dumping huge payloads
+    _LAST_ERROR = {
+        "where": where,
+        "type": type(e).__name__,
+        "detail": msg[:300],
+        "at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + "Z",
+    }
+    _log("adapter error [%s]: %s" % (where, msg[:300]))
 
 
 def _require_adapter_auth(handler) -> bool:
@@ -160,6 +178,14 @@ class Handler(BaseHTTPRequestHandler):
             logged_in = os.path.exists(SESSION_PATH)
             _json(self, 200, {"logged_in": logged_in})
             return
+        if self.path == "/session/diagnose":
+            _json(self, 200, {
+                "logged_in": os.path.exists(SESSION_PATH),
+                "mock": MOCK,
+                "has_paypaython": HAS_PP,
+                "last_error": _LAST_ERROR,
+            })
+            return
         if self.path == "/session/export":
             try:
                 with open(SESSION_PATH) as f:
@@ -217,8 +243,8 @@ class Handler(BaseHTTPRequestHandler):
                 if pp is None:
                     raise last_err if last_err else RuntimeError("login_failed")
             except Exception as e:
-                print("paypay login failed:", repr(e))
-                _json(self, 401, {"error": {"code": "paypay_login_failed", "message": "PayPay ログインに失敗しました。"}})
+                _set_last_error("login", e)
+                _json(self, 401, {"error": {"code": "paypay_login_failed", "message": "PayPay ログインに失敗しました。", "detail": _LAST_ERROR}})
                 return
             if getattr(pp, "access_token", None):
                 session_store.save(SESSION_PATH, {
@@ -280,10 +306,12 @@ class Handler(BaseHTTPRequestHandler):
                 pp.login(otp)
             except Exception as e:
                 # Wrong/expired OTP or network error.
-                _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。"}})
+                _set_last_error("otp", e)
+                _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。", "detail": _LAST_ERROR}})
                 return
             if not getattr(pp, "access_token", None):
-                _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。"}})
+                _LAST_ERROR = {"where": "otp", "type": "NoAccessToken", "detail": "login returned without access_token", "at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) + "Z"}
+                _json(self, 401, {"error": {"code": "invalid_otp", "message": "OTP認証に失敗しました。", "detail": _LAST_ERROR}})
                 return
             session_store.save(SESSION_PATH, {
                 "device_uuid": getattr(pp, "device_uuid", None) or pending.get("device_uuid"),
@@ -430,8 +458,9 @@ class Handler(BaseHTTPRequestHandler):
                     conn2.commit()
                     conn2.close()
                     _json(self, 200, result)
-                except Exception:
-                    _json(self, 500, {"error": {"code": "create_link_failed", "message": "create link failed"}})
+                except Exception as e:
+                    _set_last_error("create_link", e)
+                    _json(self, 500, {"error": {"code": "create_link_failed", "message": "create link failed", "detail": _LAST_ERROR}})
                 return
 
         if self.path.startswith("/links/") and self.path.endswith("/cancel"):
